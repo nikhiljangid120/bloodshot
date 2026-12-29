@@ -294,8 +294,17 @@ priv fn build_ffmpeg_cmd_for(
             args.push("-colorspace"); args.push("bt709")
         }
         Format.Gif => {
+            // GIF stores frame delays in whole centiseconds (1/100 s). Above 50 fps, FFmpeg
+            // writes 0.01 s delays that browsers such as Chrome clamp to 0.10 s, making a
+            // 60 fps GIF play roughly 2.8x too slowly. Cap GIF output at 50 fps so every
+            // frame delay is at least 0.02 s.
+            let gif_vf = if spec.fps.to_u64() > 50u64 {
+                "fps=50,split[s0][s1];[s0]palettegen=stats_mode=diff[p];[s1][p]paletteuse=dither=sierra2_4a"
+            } else {
+                "split[s0][s1];[s0]palettegen=stats_mode=diff[p];[s1][p]paletteuse=dither=sierra2_4a"
+            }
             args.push("-vf")
-            args.push("split[s0][s1];[s0]palettegen=stats_mode=diff[p];[s1][p]paletteuse=dither=sierra2_4a")
+            args.push(gif_vf)
         }
     }
 
@@ -372,4 +381,32 @@ test "bloodshot.encode: MediaFoundation uses quality mode when bitrate is unset"
         assert ca[i] != "-rate_control" && ca[i] != "-quality" && ca[i] != "-hw_encoding"
     }
     assert saw_bv
+}
+
+test "bloodshot.encode: GIF caps output above 50 fps to avoid 0.01s browser delay clamping" {
+    let gif60 = build_ffmpeg_cmd("out.gif", CanvasSpec.hd1080p60(), [], RenderOptions {
+        format: Format.Gif,
+    })
+    let a60 = gif60.args.view_of()
+    let saw_cap = false
+    for i in 0..(a60.len() - 1) {
+        if a60[i] == "-vf" && a60[i + 1] == "fps=50,split[s0][s1];[s0]palettegen=stats_mode=diff[p];[s1][p]paletteuse=dither=sierra2_4a" {
+            saw_cap = true
+        }
+    }
+    assert saw_cap
+
+    let spec30 = CanvasSpec.hd1080p60()
+    spec30.fps = 30u32
+    let gif30 = build_ffmpeg_cmd("out30.gif", spec30, [], RenderOptions {
+        format: Format.Gif,
+    })
+    let a30 = gif30.args.view_of()
+    let saw_uncapped = false
+    for i in 0..(a30.len() - 1) {
+        if a30[i] == "-vf" && a30[i + 1] == "split[s0][s1];[s0]palettegen=stats_mode=diff[p];[s1][p]paletteuse=dither=sierra2_4a" {
+            saw_uncapped = true
+        }
+    }
+    assert saw_uncapped
 }
